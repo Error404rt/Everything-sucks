@@ -1,0 +1,88 @@
+name: Targeted Pairip decompilation
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/targeted-pairip.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  decompile-targets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Download and verify original APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK_URL="https://github.com/Error404rt/Everything-sucks/releases/download/Sacks/dev.narikdesign.everythinglauncher.v1.7.2_antisplit.apk"
+          curl -fL --retry 3 "$APK_URL" -o original.apk
+          echo "a664818d5cf601ae11a7ab6db6cbaea46a48a5bc35bbe99f5d5b97e2b9278909  original.apk" | sha256sum -c -
+
+      - name: Extract DEX and install JADX
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p work out
+          unzip -p original.apk classes.dex > work/classes.dex
+          curl -fL --retry 3 https://github.com/skylot/jadx/releases/download/v1.5.7/jadx-1.5.7.zip -o work/jadx.zip
+          unzip -q work/jadx.zip -d work/jadx
+          chmod +x work/jadx/bin/jadx
+          work/jadx/bin/jadx --version
+
+      - name: Decompile only selected Pairip classes
+        shell: bash
+        run: |
+          set -uo pipefail
+          JADX="$PWD/work/jadx/bin/jadx"
+          DEX="$PWD/work/classes.dex"
+          classes=(
+            "com.pairip.application.Application"
+            "com.pairip.internal.TY"
+            "com.pairip.internal.bS"
+            "com.pairip.internal.Dj"
+            "com.pairip.internal.Hg"
+            "com.pairip.internal.Ia"
+            "com.pairip.licensecheck.TrialClient"
+          )
+          : > out/decompile-status.txt
+          for cls in "${classes[@]}"; do
+            safe="${cls//./_}"
+            echo "=== $cls ===" | tee -a out/decompile-status.txt
+            if "$JADX" --no-res --single-class "$cls" -d "out/$safe" "$DEX" >> out/decompile-status.txt 2>&1; then
+              echo "OK: $cls" | tee -a out/decompile-status.txt
+            else
+              echo "FAILED: $cls" | tee -a out/decompile-status.txt
+            fi
+          done
+
+      - name: Collect only relevant trigger strings
+        shell: bash
+        run: |
+          set -euo pipefail
+          strings work/classes.dex | grep -Ein -C 2 'install.{0,30}(google play|play store)|google play|play store|com\\.android\\.vending|license check|licensingservice|expressintegrity|standardintegrity|integrity_(prepare|request)' > out/relevant-strings.txt || true
+          sha256sum original.apk work/classes.dex > out/input-sha256.txt
+
+      - name: Package targeted decompilation
+        run: |
+          zip -qr targeted-pairip-decompilation.zip out
+
+      - name: Upload targeted decompilation
+        uses: actions/upload-artifact@v4
+        with:
+          name: targeted-pairip-decompilation
+          path: targeted-pairip-decompilation.zip
+          if-no-files-found: error
+          retention-days: 14
